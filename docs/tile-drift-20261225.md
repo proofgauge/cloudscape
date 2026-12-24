@@ -1,0 +1,13 @@
+# Period-aware cloud/fog drift — 2026-12-25 JST
+
+Base b5ecb15f6d3205c1bf7059204a427ef7ee97dd8c. Opt-in Python API only: `SkyScene(..., tile_drift=True)` and export helper overrides. The legacy renderer, weather and geometry remain unchanged. This is numerical procedural texture research, not measured meteorology.
+
+A stretched periodic FBM band has period equal to its stretch. Legacy code translated every band by the same number of world units, rather than its individual tile period. The option uses integer base lattice tile travel, secondary bands with rounded whole-tile counts approximating the base world velocity, and signed phase to keep float rounding small at the cycle boundary. It intentionally changes apparent wind velocity; zero wind and phase zero retain the old appearance. Limits are finite binary64 wind/speed 0..4 and stretch .1..16 for this mode only. No whole-render budget claim.
+
+Root actual 17 new tests passed. Default all six exact and phase0 opt-in exact. At 48x32 and t=6-1e-5 vs zero, old MAE .003855-.048564; new .000000893-.000008531. At t=3±1e-5, new MAE .000001844-.000018041. Independent tests (ordinary six×4 raw exact; wind0 six×3 exact) at .3/1.7/4 wind, 41x27 non-snow, seam MAE max 1.30e-5 and half max2.57e-5. Actual 24fps 64x40 transition seam MAE golden .02489→.01422, dawn .02793→.006125, alpine .03774→.00349, comparable to adjacent new interior samples. Actual 320x180 three-preset comparison visible improvements in golden and alpine. Independent CPU 8-frame small tests broadly similar, concurrent host not a benchmark.
+
+Independent custom precision counterexample np.float16 stretch16 half seam max .028158→.00002074 after binary64 normalization; 8 timestamps same as equivalent float case. 30 malformed real scalar inputs rejected without warning. Default unchanged.
+
+Important separate limitation: winter snow (unchanged) evaluates only the containing hash cell even when a flake ellipse extends beyond it. At 39x18 near half-cycle default seed31 actual snow max jump .37240, full RGB max .06927; with snow=0 full seam max around .000112. Exact duplicate weather animation comparisons prove tile option does not alter snow. Do not claim all-weather seamlessness. Finite visual bounds are evidence for tested settings, not mathematically exact rendered equality at all resolutions near a boundary.
+
+Worst remaining issues: (1) existing snowflake cell discontinuity; (2) procedural clouds may look synthetic and speed differs from legacy, no real weather velocity calibration; (3) actual scene resource budget remains separate. No human photorealism pass. About six minutes root work plus independent QA, no fees/new dependencies.
