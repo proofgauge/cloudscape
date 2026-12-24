@@ -74,7 +74,7 @@ class SkyScene:
     """A sky preset prepared for rendering stills or periodically sampled time-lapses."""
 
     def __init__(self, preset: str | SkyPreset = "golden-cumulus", *, seed: int | None = None,
-                 loop_seconds: float = 8.0, tile_drift: bool = False, **overrides):
+                 loop_seconds: float = 8.0, tile_drift: bool = False, snow_neighbors: bool = False, **overrides):
         self.base_coverage = float(get_preset(preset).coverage)
         self.p = with_overrides(preset, **overrides)
         self.seed = int(self.p.seed if seed is None else seed)
@@ -89,6 +89,9 @@ class SkyScene:
         if not isinstance(tile_drift, bool):
             raise ValueError("tile_drift must be a boolean")
         self.tile_drift = tile_drift
+        if type(snow_neighbors) is not bool:
+            raise ValueError("snow_neighbors must be a boolean")
+        self.snow_neighbors = snow_neighbors
         if tile_drift:
             # Limits of this opt-in research mode, not a global scene budget.
             def bounded(value, lo: float, hi: float, name: str) -> float:
@@ -479,20 +482,28 @@ class SkyScene:
             # lattice period that is a multiple of that shift to keep the loop seamless
             px = float(spd * slant_cells)
             py = float(spd)
-            hx = np.mod(ix, px)
-            hy = np.mod(iy, py)
-            h1 = _hash2(hx, hy, self.seed + 11 * k)
-            h2 = _hash2(hx, hy, self.seed + 17 * k + 3)
-            h3 = _hash2(hx, hy, self.seed + 23 * k + 7)
-            ddx = fx - (0.3 + 0.4 * h1)
-            ddy = fy - (0.3 + 0.4 * h2)
-            along = ddx * ux + ddy * uy
-            across = -ddx * uy + ddy * ux
-            d = np.sqrt((along / stretch) ** 2 + across ** 2)
-            flake = np.clip(1.0 - d / size, 0, 1)
-            flake = flake * flake * (3 - 2 * flake)
-            present = (h3 > 0.62).astype(np.float32)
-            out += flake * present * bright
+            # Existing flake support is smaller than one grid unit from
+            # its center, but can cross the containing hash-cell boundary.
+            # Include adjacent cells in this opt-in visual mode so a flake
+            # remains visible as the query position crosses its cell edge.
+            offsets = ((0, 0),) if not self.snow_neighbors else tuple(
+                (dx, dy) for dy in (-1, 0, 1) for dx in (-1, 0, 1)
+            )
+            for dx, dy in offsets:
+                hx = np.mod(ix if dx==0 else ix+dx, px)
+                hy = np.mod(iy if dy==0 else iy+dy, py)
+                h1 = _hash2(hx, hy, self.seed + 11 * k)
+                h2 = _hash2(hx, hy, self.seed + 17 * k + 3)
+                h3 = _hash2(hx, hy, self.seed + 23 * k + 7)
+                ddx = (fx if dx==0 else fx-dx) - (0.3 + 0.4 * h1)
+                ddy = (fy if dy==0 else fy-dy) - (0.3 + 0.4 * h2)
+                along = ddx * ux + ddy * uy
+                across = -ddx * uy + ddy * ux
+                d = np.sqrt((along / stretch) ** 2 + across ** 2)
+                flake = np.clip(1.0 - d / size, 0, 1)
+                flake = flake * flake * (3 - 2 * flake)
+                present = (h3 > 0.62).astype(np.float32)
+                out += flake * present * bright
         # gust bands
         gust = 0.75 + 0.25 * np.sin((xn * aspect * 0.8 + yn * 0.6 - fall * 2.0) * 2 * math.pi)
         return np.clip(out * gust * p.snow, 0, 1).astype(np.float32)
