@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from numbers import Real
 
 import numpy as np
 
@@ -58,7 +59,7 @@ def bilinear(img: np.ndarray, x: np.ndarray, y: np.ndarray) -> np.ndarray:
 
 
 def _cycles(x: float) -> int:
-    """Whole tile periods travelled per loop, so any wind setting still loops seamlessly."""
+    """Whole drift steps per nominal cycle; stretched noise has distinct periods."""
     return int(math.floor(x + 0.5))
 
 
@@ -70,15 +71,39 @@ def _hash2(ix: np.ndarray, iy: np.ndarray, seed: int) -> np.ndarray:
 
 
 class SkyScene:
-    """A sky preset prepared for rendering stills or seamlessly looping time-lapses."""
+    """A sky preset prepared for rendering stills or periodically sampled time-lapses."""
 
     def __init__(self, preset: str | SkyPreset = "golden-cumulus", *, seed: int | None = None,
                  loop_seconds: float = 8.0, **overrides):
         self.base_coverage = float(get_preset(preset).coverage)
         self.p = with_overrides(preset, **overrides)
         self.seed = int(self.p.seed if seed is None else seed)
-        self.loop_seconds = float(loop_seconds)
+        if not isinstance(loop_seconds, Real) or isinstance(loop_seconds, (bool, np.bool_)):
+            raise ValueError("loop_seconds must be a positive finite number")
+        try:
+            self.loop_seconds = float(loop_seconds)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("loop_seconds must be a positive finite number") from exc
+        if not math.isfinite(self.loop_seconds) or self.loop_seconds <= 0:
+            raise ValueError("loop_seconds must be a positive finite number")
         self._noise: dict[int, PeriodicFBM] = {}
+
+    def phase(self, t: float) -> float:
+        """One binary64 periodic clock for clouds, lightning, rain and snow."""
+        if not isinstance(t, Real) or isinstance(t, (bool, np.bool_)):
+            raise ValueError("time must be finite")
+        try:
+            seconds = float(t)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("time must be finite") from exc
+        if not math.isfinite(seconds):
+            raise ValueError("time must be finite")
+        # Keep the ordinary in-cycle division exactly as before. Remainder
+        # first outside the cycle avoids overflow and drifting weather hashes.
+        reduced = seconds if 0 <= seconds < self.loop_seconds else seconds % self.loop_seconds
+        result = reduced / self.loop_seconds
+        # A negative subnormal remainder can round to the period itself.
+        return result if result < 1.0 else 0.0
 
     # ------------------------------------------------------------------ noise
     def noise(self, key: int, octaves: int = 6, base_period: int = 3) -> PeriodicFBM:
@@ -353,7 +378,7 @@ class SkyScene:
         p = self.p
         if p.lightning <= 0:
             return 0.0
-        ph = (t / max(self.loop_seconds, 1e-3)) % 1.0
+        ph = self.phase(t)
         f = 0.0
         for c, w, a in ((0.31, 0.012, 1.0), (0.345, 0.008, 0.6), (0.72, 0.010, 0.8)):
             d = min(abs(ph - c), 1 - abs(ph - c))
@@ -366,7 +391,7 @@ class SkyScene:
         if p.rain <= 0:
             return None
         aspect = width / height
-        fall = t / max(self.loop_seconds, 1e-3)
+        fall = self.phase(t)
         streaks = np.zeros_like(xn)
         for k, (freq, spd, amp, sharp) in enumerate(((46.0, 5, 1.0, 3.0), (73.0, 7, 0.7, 4.0),
                                                      (29.0, 3, 0.6, 2.0))):
@@ -390,7 +415,7 @@ class SkyScene:
         if p.snow <= 0:
             return None
         aspect = width / height
-        fall = t / max(self.loop_seconds, 1e-3)
+        fall = self.phase(t)
         out = np.zeros_like(xn)
         norm = math.hypot(p.snow_slant, 1.0)
         ux, uy = p.snow_slant / norm, 1.0 / norm
@@ -488,7 +513,7 @@ class SkyScene:
         """Render one linear-light-ish RGB frame in [0, 1] at time ``t`` seconds."""
         p = self.p
         width, height = int(width), int(height)
-        phase = (t / self.loop_seconds) % 1.0 if self.loop_seconds > 0 else 0.0
+        phase = self.phase(t)
         ys = (np.arange(height, dtype=np.float32) + 0.5) / height
         xs = (np.arange(width, dtype=np.float32) + 0.5) / width
         yn, xn = np.meshgrid(ys, xs, indexing="ij")
