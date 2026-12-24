@@ -45,3 +45,18 @@ def test_neighbor_extent_is_bounded_analytically():
     for _,_,size,_,stretch in ((22,1,.2,1.,3.2),(36,2,.16,.85,2.8),
                                (58,3,.13,.6,2.4),(90,4,.11,.4,2.0)):
         assert max(size,size*stretch)<1.3
+
+@pytest.mark.parametrize("bad",[1e10,10**400,float("nan"),float("inf"),True,np.array(1.),np.complex128(1.)])
+def test_neighbor_numeric_restrictions(bad):
+    with pytest.raises(ValueError):
+        SkyScene(snow_neighbors=True,snow_slant=bad)
+    with pytest.raises(ValueError):
+        SkyScene(snow_neighbors=True,snow=bad)
+
+
+def test_snow_neighbor_real_scalar_precision_normalization():
+    v=np.float16(.3535)
+    a=SkyScene("winter-squall",snow_neighbors=True,snow_slant=v)
+    b=SkyScene("winter-squall",snow_neighbors=True,snow_slant=float(v))
+    yn,xn=grid(20,17)
+    assert np.array_equal(a.snowfall(xn,yn,20,17,1.37),b.snowfall(xn,yn,20,17,1.37))
