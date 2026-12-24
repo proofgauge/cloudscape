@@ -1,0 +1,9 @@
+# Snow hash-cell neighbor coverage — 2026-12-25 JST
+
+Base f6193b120d026f5829692d196a49bb8bae183edf (prior opt-in tile_drift corrected stretched cloud/fog; snow discontinuity remained). A snowflake has compact elliptical support with maximum semiaxis .64 cell units; centers lie in [.3,.7] inside their hash cells. A cell two or more steps away cannot contribute to a current query cell (minimum 1.3 units). The legacy renderer only evaluates the query's own cell, cutting off finite portions when the elliptical support crosses a cell boundary. In the separate explicit Python `snow_neighbors=True` mode, evaluate the 3×3 nearby cells (same hashed centers, orientation, size, seed, weather phase). Contributions are included rather than invented as a post-processing blur. Adjacent cells are permitted to overlap in the existing additive opacity-like weather model. Physical snow density/optics are not calibrated, and slightly more flake area may be visible.
+
+Actual root base six presets × 4 ordinary timestamps exact compared to the previous source. Current default unchanged. Opt-in near specific old large discontinuity:
+- 39x18 around half phase: old full RGB max .06926888 and MAE .00052845 → new .00027764 and .00000715.
+- 36x33 around nominal seam: .03268337/.00007372 → .00034308/.00000869.
+- 16x18 around half phase: .06892985/.00059135 → .00024980/.00000573.
+Measured at ±1e-5 seconds; finite motion is still expected and binary32 coordinates exhibit residual rounding. Exact 0 and one cycle render same frames. 320×180 single shared-host actual old .925s / new2.847s (CPU cost higher, option only). Root focused 13 tests passed; full existing suite running at opening of this candidate. No audio, new packages, fees, or artistic pass. Worst remaining faults: increased CPU, stylized repetitive snow streaks, no real meteorological/optical validation. Default unchanged. No main update until independent QA.
