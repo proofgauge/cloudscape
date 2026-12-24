@@ -74,7 +74,7 @@ class SkyScene:
     """A sky preset prepared for rendering stills or periodically sampled time-lapses."""
 
     def __init__(self, preset: str | SkyPreset = "golden-cumulus", *, seed: int | None = None,
-                 loop_seconds: float = 8.0, **overrides):
+                 loop_seconds: float = 8.0, tile_drift: bool = False, **overrides):
         self.base_coverage = float(get_preset(preset).coverage)
         self.p = with_overrides(preset, **overrides)
         self.seed = int(self.p.seed if seed is None else seed)
@@ -86,6 +86,27 @@ class SkyScene:
             raise ValueError("loop_seconds must be a positive finite number") from exc
         if not math.isfinite(self.loop_seconds) or self.loop_seconds <= 0:
             raise ValueError("loop_seconds must be a positive finite number")
+        if not isinstance(tile_drift, bool):
+            raise ValueError("tile_drift must be a boolean")
+        self.tile_drift = tile_drift
+        if tile_drift:
+            # Limits of this opt-in research mode, not a global scene budget.
+            def bounded(value, lo: float, hi: float, name: str) -> float:
+                msg = f"tile_drift {name} must be a finite real scalar in {lo}..{hi}"
+                if not isinstance(value, Real) or isinstance(value, (bool, np.bool_)):
+                    raise ValueError(msg)
+                try:
+                    value = float(value)
+                except (TypeError, ValueError, OverflowError) as exc:
+                    raise ValueError(msg) from exc
+                if not lo <= value <= hi:
+                    raise ValueError(msg)
+                return value
+
+            self._tile_wind = bounded(self.p.wind, 0, 4, "wind")
+            for layer in self.p.layers:
+                bounded(layer.speed, 0, 4, "speed")
+                bounded(layer.stretch, .1, 16, "stretch")
         self._noise: dict[int, PeriodicFBM] = {}
 
     def phase(self, t: float) -> float:
@@ -156,7 +177,7 @@ class SkyScene:
         persp = 1.0 + 0.45 * layer.perspective * (1.0 - s_c) ** 2.2
         # cap foreshortening so horizon clouds never degenerate into streaks
         persp = np.minimum(persp, 1.0 + 0.9 * layer.perspective * 0.6)
-        drift = phase * _cycles(layer.speed * p.wind)
+        drift = 0.0 if self.tile_drift else phase * _cycles(layer.speed * p.wind)
         lf = 0.55 if layer.kind == "cumulus" else 1.0
         u = (xn - 0.5) * aspect * persp * layer.scale * lf - drift
         v = (1.0 - s_c) * persp * layer.scale * lf * 0.85
@@ -176,16 +197,31 @@ class SkyScene:
             su, sv = layer.stretch, 0.45
         else:
             su, sv = layer.stretch, 1.0
+        if self.tile_drift:
+            # Interpret wind as whole base lattice tiles, each secondary band
+            # approximating that world velocity with its own whole tile count.
+            # Signed phase keeps numerical cancellation small at the loop seam.
+            signed = phase if phase < .5 else phase - 1.0
+            su = float(su)
+            n_tiles = _cycles(float(layer.speed) * self._tile_wind)
+            base_drift = signed * n_tiles * su
+            u = u - base_drift
+            cirrus_delta = base_drift - signed * _cycles(n_tiles / .6) * (su * .6)
+            detail_delta = base_drift - signed * _cycles(n_tiles / .35) * (su * .35)
+        else:
+            cirrus_delta = detail_delta = 0.0
         wu = n_warp(u + ox, v + oy, stretch_u=su, stretch_v=sv * 1.4) - 0.5
         wv = n_warp(u + ox + 3.7, v + oy + 1.9, stretch_u=su, stretch_v=sv * 1.4) - 0.5
         uu = u + layer.warp * wu * 0.35 * su
         vv = v + layer.warp * wv * 0.30
         field = n_main(uu, vv, stretch_u=su, stretch_v=sv, octaves=5)
         if layer.kind == "cirrus":
-            field = 0.7 * field + 0.3 * n_main(uu + 5.5, vv + 0.7, stretch_u=su * 0.6,
+            cu = uu + cirrus_delta if self.tile_drift else uu
+            field = 0.7 * field + 0.3 * n_main(cu + 5.5, vv + 0.7, stretch_u=su * 0.6,
                                                stretch_v=sv * 0.6, octaves=3)
         if detail:
-            det = n_main(uu + 7.1, vv + 4.2, stretch_u=su * 0.35, stretch_v=sv * 0.35)
+            du = uu + detail_delta if self.tile_drift else uu
+            det = n_main(du + 7.1, vv + 4.2, stretch_u=su * 0.35, stretch_v=sv * 0.35)
             field = field + layer.detail * (det - 0.5) * 0.35
 
         env_lo = smoothstep(layer.bottom - 0.08, layer.bottom + 0.10, s)
@@ -356,11 +392,19 @@ class SkyScene:
         p = self.p
         aspect = width / height
         n = self.noise(400 + idx, octaves=5, base_period=3)
-        drift = phase * _cycles((1 + idx % 2) * p.wind)
+        n_tiles = _cycles((1 + idx % 2) * (self._tile_wind if self.tile_drift else p.wind))
+        if self.tile_drift:
+            signed = phase if phase < .5 else phase - 1.0
+            drift = signed * n_tiles * 1.6
+            fine_delta = drift - signed * _cycles(n_tiles * 1.6 / .7) * .7
+        else:
+            drift = phase * n_tiles
+            fine_delta = 0.0
         u = xn * aspect * 0.8 - drift + idx * 0.5
         v = yn * 1.2
         f = n(u, v, stretch_u=1.6, stretch_v=0.8, octaves=4)
-        f = f + 0.35 * (n(u + 3.3, v + 1.1, stretch_u=0.7, stretch_v=0.5) - 0.5)
+        fu = u + fine_delta if self.tile_drift else u
+        f = f + 0.35 * (n(fu + 3.3, v + 1.1, stretch_u=0.7, stretch_v=0.5) - 0.5)
         f = np.clip((f - 0.5) * 1.6 + 0.5, 0, 1)
         # the fog surface sits just below the ridge line and billows
         top = ridge_line + 0.01 + 0.025 * idx - (f - 0.5) * 0.07
