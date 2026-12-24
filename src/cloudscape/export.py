@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+from numbers import Real
 import shutil
 import subprocess
 import tempfile
@@ -46,11 +48,35 @@ def _check_size(width: int, height: int) -> None:
         raise ValueError("resolution must be between 16x16 and 7680x4320")
 
 
+MAX_FRAME_COUNT = 1_000_000  # guard the public frame-time list, not a full export resource budget.
+
+
+def _frame_clock(duration: float, fps: float) -> tuple[int, float, float]:
+    if any(not isinstance(v, Real) or isinstance(v, (bool, np.bool_)) for v in (duration, fps)):
+        raise ValueError("duration and fps must be finite positive numbers")
+    try:
+        duration, fps = float(duration), float(fps)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("duration and fps must be finite positive numbers") from exc
+    if not math.isfinite(duration) or not math.isfinite(fps) or duration <= 0 or fps <= 0:
+        raise ValueError("duration and fps must be finite positive numbers")
+    product = duration * fps
+    if not math.isfinite(product) or product > MAX_FRAME_COUNT + .5:
+        raise ValueError(f"animation may contain at most {MAX_FRAME_COUNT} frames")
+    count = max(1, int(round(product)))
+    try:
+        effective_loop = count / fps
+    except OverflowError as exc:
+        raise ValueError("encoded cycle duration is not representable") from exc
+    if not math.isfinite(effective_loop) or effective_loop <= 0:
+        raise ValueError("encoded cycle duration is not representable")
+    return count, fps, effective_loop
+
+
 def frame_times(duration: float, fps: float) -> list[float]:
-    if duration <= 0 or fps <= 0:
-        raise ValueError("duration and fps must be positive")
-    n = max(1, int(round(duration * fps)))
-    return [i / fps for i in range(n)]
+    """Uniform nominal sampling timestamps; cycle duration is count/fps."""
+    count, rate, _ = _frame_clock(duration, fps)
+    return [i / rate for i in range(count)]
 
 
 def iter_frames(
@@ -64,14 +90,14 @@ def iter_frames(
     progress: Callable[[int, int], None] | None = None,
     **overrides,
 ) -> Iterator[np.ndarray]:
-    """Yield uint8 RGB frames of one seamlessly looping animation."""
+    """Yield uint8 RGB frames on one nominal periodic sampling clock."""
     _check_size(width, height)
-    times = frame_times(duration, fps)
-    scene = SkyScene(preset, seed=seed, loop_seconds=duration, **overrides)
-    for i, t in enumerate(times):
-        yield to_uint8(scene.render(t, width, height))
+    count, rate, loop = _frame_clock(duration, fps)
+    scene = SkyScene(preset, seed=seed, loop_seconds=loop, **overrides)
+    for i in range(count):
+        yield to_uint8(scene.render(i / rate, width, height))
         if progress is not None:
-            progress(i + 1, len(times))
+            progress(i + 1, count)
 
 
 def render_still(
@@ -125,6 +151,10 @@ def render_to_file(
     """Render a still or animation to ``output`` and return a small report dict."""
     out = Path(output)
     kind = infer_format(out, fmt)
+    if kind != "png":
+        _, fps, effective_duration = _frame_clock(duration, fps)
+    else:
+        effective_duration = 0.0
     out.parent.mkdir(parents=True, exist_ok=True)
     started = __import__('time').perf_counter()
     if kind == "png":
@@ -153,6 +183,7 @@ def render_to_file(
         "frames": frames,
         "resolution": f"{width}x{height}",
         "fps": fps,
-        "duration": duration if kind != "png" else 0.0,
+        "duration": effective_duration,
+        **({"requested_duration": float(duration), "duration_basis": "nominal_frame_clock"} if kind != "png" else {}),
         "seconds": round(__import__('time').perf_counter() - started, 3),
     }
