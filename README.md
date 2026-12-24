@@ -1,0 +1,102 @@
+# cloudscape
+
+**Procedural volumetric skies, drifting clouds, god-rays and weather time-lapses.** Pure CPU Python (NumPy + Pillow, ffmpeg for GIF/MP4). No GPU, no AI models, no downloaded assets.
+
+<p align="center"><img src="docs/demo.gif" alt="cloudscape demo: six sky presets as looping time-lapses" width="480"></p>
+
+<p align="center"><img src="docs/proof-sheet.png" alt="cloudscape proof sheet: golden-cumulus, dawn-cirrus, storm-anvil, alpine-mist, crimson-dusk, winter-squall" width="100%"></p>
+
+## Features
+
+- **Volumetric cloud decks**: multi-layer fractal gradient noise with domain warping, perspective foreshortening toward the horizon, and separate cumulus and cirrus decks.
+- **Atmosphere**: Rayleigh/Mie sky gradient, horizon glow toward the sun, sun disc and aureole.
+- **Cloud lighting**: directional light marching with Beer-Lambert optical depth (self-shadowing), height-field relief normals, silver lining on sun-facing edges, backlit undersides at dusk, aerial perspective.
+- **Crepuscular rays**: screen-space radial scattering through cloud gaps, broken into soft shafts.
+- **Weather**: rain shafts, diagonal blowing snow, distant lightning flashes with a faint bolt.
+- **Terrain**: layered mountain-horizon silhouettes with haze, and drifting valley fog banks.
+- **Seamless loops**: every drifting layer, fog bank, flake and flash returns exactly to its start, so GIF/MP4 loops have no jump.
+
+## Presets
+
+| Preset | Look |
+| --- | --- |
+| `golden-cumulus` | Warm late-afternoon cumulus billows with sunlit gold rims and soft crepuscular rays |
+| `dawn-cirrus` | High-altitude pastel rose and indigo wispy cirrus streaks at sunrise |
+| `storm-anvil` | Brooding slate-blue thunderhead with a distant lightning flash and a rain shaft |
+| `alpine-mist` | Low drifting valley fog banks rolling softly across layered mountain ridges |
+| `crimson-dusk` | Dramatic afterglow horizon with backlit magenta and amber cloud undersides |
+| `winter-squall` | Overcast pale-steel sky with diagonal blowing snow flurries |
+
+## Quickstart
+
+```bash
+pip install git+https://github.com/proofgauge/cloudscape
+cloudscape render -p golden-cumulus -o sky.png --resolution 1920x1080
+cloudscape render -p storm-anvil -o storm.mp4 --duration 8 --fps 24
+cloudscape render -p winter-squall -o snow.gif --resolution 640x360 --duration 6 --fps 12
+```
+
+ffmpeg must be on `PATH` for GIF/MP4 output.
+
+## CLI
+
+```
+cloudscape render   render a still (PNG) or looping animation (GIF/MP4)
+cloudscape sheet    render the 6-preset proof sheet
+cloudscape demo     render the animated demo montage GIF
+cloudscape studio   launch the local dark-mode Web UI
+cloudscape list     list presets
+```
+
+`render` options:
+
+| Option | Meaning |
+| --- | --- |
+| `-p, --preset` | one of the six presets (default `golden-cumulus`) |
+| `-o, --output` | output path; format from extension (`.png`, `.gif`, `.mp4`) |
+| `-f, --format` | force `png`, `gif` or `mp4` |
+| `--seed` | random seed (default: preset seed) |
+| `--coverage` | cloud coverage, 0..1 |
+| `--wind` | wind drift multiplier (snapped to whole tile periods so loops stay seamless) |
+| `--sun-elevation` | sun elevation in degrees |
+| `--sun-x` | horizontal sun position, 0..1 |
+| `--rays` | crepuscular ray strength |
+| `--time` | still-frame time in seconds (PNG) |
+| `--duration`, `--fps` | loop length and frame rate |
+| `--resolution` | `WxH`, e.g. `1920x1080` (portrait works too) |
+| `--progress`, `--json` | progress on stderr, JSON report on stdout |
+
+## Python API
+
+```python
+from cloudscape import SkyScene, render_frame, to_uint8
+from PIL import Image
+
+scene = SkyScene("crimson-dusk", seed=17, loop_seconds=8.0, coverage=0.6)
+frame = scene.render(2.0, 1280, 720)          # float32 RGB in [0, 1]
+Image.fromarray(to_uint8(frame)).save("dusk.png")
+
+still = render_frame("alpine-mist", t=1.5, width=1080, height=1920)
+```
+
+Export helpers live in `cloudscape.export` (`render_to_file`, `iter_frames`, `render_still`).
+
+## cloudscape studio
+
+```bash
+cloudscape studio --port 8765 --open
+```
+
+A local dark-mode Web UI served by the Python standard library. Pick a preset, adjust coverage, wind, sun elevation, sun position and god rays with sliders, scrub or play the time-lapse in the live preview, and export PNG, GIF or MP4.
+
+## Development
+
+```bash
+pip install -e ".[dev]"
+ruff check .
+pytest
+```
+
+## License
+
+MIT
