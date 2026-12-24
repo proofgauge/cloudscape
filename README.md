@@ -14,7 +14,7 @@
 - **Crepuscular rays**: screen-space radial scattering through cloud gaps, broken into soft shafts.
 - **Weather**: rain shafts, diagonal blowing snow, distant lightning flashes with a faint bolt.
 - **Terrain**: layered mountain-horizon silhouettes with haze, and drifting valley fog banks.
-- **Seamless loops**: every drifting layer, fog bank, flake and flash returns exactly to its start, so GIF/MP4 loops have no jump.
+- **Periodic sampling**: cloud, fog and weather share one wrapped time phase. Exact cycle endpoints match, but stretched noise can still introduce a visible jump near the seam; continuous visual looping is not yet guaranteed.
 
 ## Presets
 
@@ -57,12 +57,12 @@ cloudscape list     list presets
 | `-f, --format` | force `png`, `gif` or `mp4` |
 | `--seed` | random seed (default: preset seed) |
 | `--coverage` | cloud coverage, 0..1 |
-| `--wind` | wind drift multiplier (snapped to whole tile periods so loops stay seamless) |
+| `--wind` | wind drift multiplier (snapped to whole drift steps; stretched noise is not necessarily seamless) |
 | `--sun-elevation` | sun elevation in degrees |
 | `--sun-x` | horizontal sun position, 0..1 |
 | `--rays` | crepuscular ray strength |
 | `--time` | still-frame time in seconds (PNG) |
-| `--duration`, `--fps` | loop length and frame rate |
+| `--duration`, `--fps` | requested duration and frame rate; nominal cycle is `round(duration × fps)` frames (at least one) divided by fps |
 | `--resolution` | `WxH`, e.g. `1920x1080` (portrait works too) |
 | `--progress`, `--json` | progress on stderr, JSON report on stdout |
 
@@ -79,7 +79,7 @@ Image.fromarray(to_uint8(frame)).save("dusk.png")
 still = render_frame("alpine-mist", t=1.5, width=1080, height=1920)
 ```
 
-Export helpers live in `cloudscape.export` (`render_to_file`, `iter_frames`, `render_still`).
+Export helpers live in `cloudscape.export` (`render_to_file`, `iter_frames`, `render_still`). Time, duration and FPS accept finite real scalars, normalized to binary64 (not booleans or complex/array values). Duration/FPS must be positive. The sampling list is capped at 1,000,000 frames; this is not a full render resource limit. Animation reports distinguish requested duration from nominal `frames / fps`; actual codec/container timestamps may be quantized (especially GIF).
 
 ## cloudscape studio
 
