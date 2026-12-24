@@ -79,6 +79,8 @@ Image.fromarray(to_uint8(frame)).save("dusk.png")
 still = render_frame("alpine-mist", t=1.5, width=1080, height=1920)
 ```
 
+For cloud and fog only, Python callers may opt in to `SkyScene(..., tile_drift=True)` or `iter_frames(..., tile_drift=True)`. This uses integer translations at each noise stretch instead of sharing an incompatible world-space translation. Default appearances are unchanged, and phase zero remains exactly the same for the six built-in presets. Tile-drift speed is different from the legacy speed. Opt-in wind and layer speed must be finite real scalars within 0..4; layer stretch within .1..16. Rain, lightning and snow are unmodified: the legacy single-cell snowflake primitive can still jump when it crosses a hash-cell boundary. This is not a global weather continuity or resource guarantee.
+
 Export helpers live in `cloudscape.export` (`render_to_file`, `iter_frames`, `render_still`). Time, duration and FPS accept finite real scalars, normalized to binary64 (not booleans or complex/array values). Duration/FPS must be positive. The sampling list is capped at 1,000,000 frames; this is not a full render resource limit. Animation reports distinguish requested duration from nominal `frames / fps`; actual codec/container timestamps may be quantized (especially GIF).
 
 ## cloudscape studio
