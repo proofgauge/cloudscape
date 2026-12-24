@@ -92,6 +92,21 @@ class SkyScene:
         if type(snow_neighbors) is not bool:
             raise ValueError("snow_neighbors must be a boolean")
         self.snow_neighbors = snow_neighbors
+        if snow_neighbors:
+            def bound_snow(value, lo, hi, name):
+                msg = f"snow_neighbors {name} must be a finite real scalar in {lo}..{hi}"
+                if not isinstance(value, Real) or isinstance(value, (bool, np.bool_)):
+                    raise ValueError(msg)
+                try:
+                    result = float(value)
+                except (TypeError, ValueError, OverflowError) as exc:
+                    raise ValueError(msg) from exc
+                if not lo <= result <= hi:
+                    raise ValueError(msg)
+                return result
+
+            self._snow_amount = bound_snow(self.p.snow, 0, 1, "snow")
+            self._snow_slant = bound_snow(self.p.snow_slant, -4, 4, "snow_slant")
         if tile_drift:
             # Limits of this opt-in research mode, not a global scene budget.
             def bounded(value, lo: float, hi: float, name: str) -> float:
@@ -459,19 +474,21 @@ class SkyScene:
     def snowfall(self, xn, yn, width, height, t):
         """Diagonal blowing snow: layered soft flakes stretched along the wind."""
         p = self.p
-        if p.snow <= 0:
+        amount = self._snow_amount if self.snow_neighbors else p.snow
+        slant = self._snow_slant if self.snow_neighbors else p.snow_slant
+        if amount <= 0:
             return None
         aspect = width / height
         fall = self.phase(t)
         out = np.zeros_like(xn)
-        norm = math.hypot(p.snow_slant, 1.0)
-        ux, uy = p.snow_slant / norm, 1.0 / norm
+        norm = math.hypot(slant, 1.0)
+        ux, uy = slant / norm, 1.0 / norm
         layers = ((22, 1, 0.20, 1.0, 3.2), (36, 2, 0.16, 0.85, 2.8), (58, 3, 0.13, 0.6, 2.4),
                   (90, 4, 0.11, 0.4, 2.0))
         for k, (cells, spd, size, bright, stretch) in enumerate(layers):
             # integer cycles per loop keep the flurry seamless
             # snap the slant so the sideways drift is a whole number of cells per loop
-            slant_cells = max(1, round(p.snow_slant * cells))
+            slant_cells = max(1, round(slant * cells))
             gx = xn * aspect * cells - yn * slant_cells - fall * spd * slant_cells
             gy = yn * cells - fall * spd
             ix = np.floor(gx)
@@ -486,9 +503,17 @@ class SkyScene:
             # its center, but can cross the containing hash-cell boundary.
             # Include adjacent cells in this opt-in visual mode so a flake
             # remains visible as the query position crosses its cell edge.
-            offsets = ((0, 0),) if not self.snow_neighbors else tuple(
-                (dx, dy) for dy in (-1, 0, 1) for dx in (-1, 0, 1)
-            )
+            if self.snow_neighbors:
+                # An adjacent cell cannot contribute if the ellipse's
+                # projected semiaxis does not reach the nearest .3 offset.
+                # Tiny conservative margin keeps numerical boundary cases.
+                rx = size * math.hypot(stretch * ux, uy)
+                ry = size * math.hypot(stretch * uy, ux)
+                xs = (0,) if rx < .3 - 1e-5 else (-1, 0, 1)
+                ys = (0,) if ry < .3 - 1e-5 else (-1, 0, 1)
+                offsets = tuple((dx, dy) for dy in ys for dx in xs)
+            else:
+                offsets = ((0, 0),)
             for dx, dy in offsets:
                 hx = np.mod(ix if dx==0 else ix+dx, px)
                 hy = np.mod(iy if dy==0 else iy+dy, py)
@@ -506,7 +531,7 @@ class SkyScene:
                 out += flake * present * bright
         # gust bands
         gust = 0.75 + 0.25 * np.sin((xn * aspect * 0.8 + yn * 0.6 - fall * 2.0) * 2 * math.pi)
-        return np.clip(out * gust * p.snow, 0, 1).astype(np.float32)
+        return np.clip(out * gust * amount, 0, 1).astype(np.float32)
 
     def lightning_bolt(self, xn, yn, width, height, flash):
         """Faint distant bolt under the thunderhead, visible only during a flash."""
