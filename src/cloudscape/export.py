@@ -44,6 +44,9 @@ def infer_format(output: str | Path, fmt: str | None = None) -> str:
 
 
 def _check_size(width: int, height: int) -> None:
+    if (isinstance(width, bool) or isinstance(height, bool)
+            or not isinstance(width, (int, np.integer)) or not isinstance(height, (int, np.integer))):
+        raise ValueError("width and height must be integer pixels")
     if width < 16 or height < 16 or width > 7680 or height > 4320:
         raise ValueError("resolution must be between 16x16 and 7680x4320")
 
@@ -115,9 +118,9 @@ def render_still(
     return to_uint8(scene.render(time, width, height))
 
 
-def _run_encoder(cmd: list[str]) -> None:
+def _run_encoder(cmd: list[str], cwd: Path) -> None:
     try:
-        subprocess.run(cmd, check=True, capture_output=True)
+        subprocess.run(cmd, check=True, capture_output=True, cwd=cwd)
     except subprocess.CalledProcessError as exc:
         detail = (exc.stderr or b"").decode(errors="replace").strip()
         raise RuntimeError(f"FFmpeg failed (exit {exc.returncode}): {detail[-1200:]}") from exc
@@ -126,20 +129,33 @@ def _run_encoder(cmd: list[str]) -> None:
 def _encode_mp4(seq_dir: Path, out: Path, fps: float) -> None:
     _require_ffmpeg()
     cmd = [
-        "ffmpeg", "-v", "error", "-y", "-framerate", f"{fps}", "-i", str(seq_dir / "frame_%05d.png"),
+        "ffmpeg", "-v", "error", "-y", "-framerate", f"{fps}", "-i", "frame_%05d.png",
         "-c:v", "libx264", "-preset", "slow", "-crf", "16", "-pix_fmt", "yuv420p",
-        "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-movflags", "+faststart", "-f", "mp4", str(out),
+        "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-movflags", "+faststart", "-f", "mp4", str(out.absolute()),
     ]
-    _run_encoder(cmd)
+    _run_encoder(cmd, seq_dir)
 
 
-def _encode_gif(seq_dir: Path, out: Path, fps: float) -> None:
+def _gif_ticks(frames: int, fps: float) -> int:
+    """Round cumulative frame time to the nearest GIF centisecond."""
+    if not 100 / 65535 <= fps <= 100:
+        raise ValueError("GIF delays must fit in 1 to 65535 centiseconds")
+    return math.floor(frames * 100 / fps + 0.5)
+
+
+def _encode_gif(seq_dir: Path, out: Path, fps: float, frames: int) -> None:
+    """Compute a global palette on disk before the streaming encoding pass."""
     _require_ffmpeg()
-    vf = ("split[a][b];[a]palettegen=max_colors=128:stats_mode=diff[p];"
-          "[b][p]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle")
-    cmd = ["ffmpeg", "-v", "error", "-y", "-framerate", f"{fps}", "-i", str(seq_dir / "frame_%05d.png"),
-           "-vf", vf, "-loop", "0", "-f", "gif", str(out)]
-    _run_encoder(cmd)
+    delay = _gif_ticks(frames, fps) - _gif_ticks(frames - 1, fps)
+    source = ["ffmpeg", "-v", "error", "-y", "-framerate", str(fps), "-i", "frame_%05d.png"]
+    # Counting the final frame matters for short clips. A split filter can
+    # buffer an entire raw sequence while waiting for its global palette.
+    _run_encoder([*source, "-vf", "palettegen=max_colors=128:stats_mode=full",
+                  "-frames:v", "1", "palette.png"], seq_dir)
+    _run_encoder([*source, "-i", "palette.png",
+                  "-lavfi", "paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle",
+                  "-loop", "0", "-final_delay", str(delay), "-f", "gif", str(out.absolute())],
+                 seq_dir)
 
 
 def render_to_file(
@@ -164,6 +180,8 @@ def render_to_file(
         raise ValueError(f"Choose a regular output file: {target}")
     if kind != "png":
         expected, fps, effective_duration = _frame_clock(duration, fps)
+        if kind == "gif":
+            _gif_ticks(expected, fps)
     else:
         effective_duration = 0.0
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -182,6 +200,9 @@ def render_to_file(
                 seq = Path(tmp)
                 for i, frame in enumerate(iter_frames(preset, width=width, height=height, duration=duration,
                                                       fps=fps, seed=seed, progress=progress, **overrides)):
+                    if (i >= expected or not isinstance(frame, np.ndarray)
+                            or frame.shape != (height, width, 3) or frame.dtype != np.uint8):
+                        raise RuntimeError(f"Unexpected RGB frame at index {i}")
                     Image.fromarray(frame).save(seq / f"frame_{i:05d}.png", compress_level=1)
                     frames += 1
                 if frames != expected:
@@ -189,7 +210,7 @@ def render_to_file(
                 if kind == "mp4":
                     _encode_mp4(seq, out, fps)
                 else:
-                    _encode_gif(seq, out, fps)
+                    _encode_gif(seq, out, fps, frames)
         if not out.is_file() or not out.stat().st_size:
             raise RuntimeError(f"Encoder produced no data for {target}")
         if target.is_file():
@@ -208,6 +229,7 @@ def render_to_file(
         "encoded_resolution": f"{encoded_width}x{encoded_height}",
         "fps": fps,
         "duration": effective_duration,
+        **({"gif_duration": _gif_ticks(frames, fps) / 100} if kind == "gif" else {}),
         **({"requested_duration": float(duration), "duration_basis": "nominal_frame_clock"} if kind != "png" else {}),
         "seconds": round(__import__('time').perf_counter() - started, 3),
     }
