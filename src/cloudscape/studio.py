@@ -29,6 +29,7 @@ _STUDIO_HTML = r"""<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>cloudscape studio — Procedural Skies &amp; Weather</title>
 <style>
+:root { color-scheme: dark; }
   :root { --bg:#070b10; --panel:#0d141d; --card:#121b27; --border:#223142; --text:#e8eef3;
           --muted:#8aa0b2; --accent:#f2b86e; --accent2:#ffd9a3; }
   * { box-sizing:border-box; }
