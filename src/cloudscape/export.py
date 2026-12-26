@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import math
-from numbers import Real
 import shutil
 import subprocess
 import tempfile
 from collections.abc import Callable, Iterator
+from numbers import Real
 from pathlib import Path
 
 import numpy as np
@@ -115,6 +115,14 @@ def render_still(
     return to_uint8(scene.render(time, width, height))
 
 
+def _run_encoder(cmd: list[str]) -> None:
+    try:
+        subprocess.run(cmd, check=True, capture_output=True)
+    except subprocess.CalledProcessError as exc:
+        detail = (exc.stderr or b"").decode(errors="replace").strip()
+        raise RuntimeError(f"FFmpeg failed (exit {exc.returncode}): {detail[-1200:]}") from exc
+
+
 def _encode_mp4(seq_dir: Path, out: Path, fps: float) -> None:
     _require_ffmpeg()
     cmd = [
@@ -122,7 +130,7 @@ def _encode_mp4(seq_dir: Path, out: Path, fps: float) -> None:
         "-c:v", "libx264", "-preset", "slow", "-crf", "16", "-pix_fmt", "yuv420p",
         "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-movflags", "+faststart", "-f", "mp4", str(out),
     ]
-    subprocess.run(cmd, check=True, capture_output=True)
+    _run_encoder(cmd)
 
 
 def _encode_gif(seq_dir: Path, out: Path, fps: float) -> None:
@@ -131,7 +139,7 @@ def _encode_gif(seq_dir: Path, out: Path, fps: float) -> None:
           "[b][p]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle")
     cmd = ["ffmpeg", "-v", "error", "-y", "-framerate", f"{fps}", "-i", str(seq_dir / "frame_%05d.png"),
            "-vf", vf, "-loop", "0", "-f", "gif", str(out)]
-    subprocess.run(cmd, check=True, capture_output=True)
+    _run_encoder(cmd)
 
 
 def render_to_file(
@@ -149,39 +157,55 @@ def render_to_file(
     **overrides,
 ) -> dict:
     """Render a still or animation to ``output`` and return a small report dict."""
-    out = Path(output)
-    kind = infer_format(out, fmt)
+    target = Path(output)
+    kind = infer_format(target, fmt)
+    _check_size(width, height)
+    if target.is_symlink() or (target.exists() and not target.is_file()):
+        raise ValueError(f"Choose a regular output file: {target}")
     if kind != "png":
-        _, fps, effective_duration = _frame_clock(duration, fps)
+        expected, fps, effective_duration = _frame_clock(duration, fps)
     else:
         effective_duration = 0.0
-    out.parent.mkdir(parents=True, exist_ok=True)
+    target.parent.mkdir(parents=True, exist_ok=True)
     started = __import__('time').perf_counter()
-    if kind == "png":
-        img = render_still(preset, width=width, height=height, time=time, seed=seed,
-                           loop_seconds=duration, **overrides)
-        Image.fromarray(img).save(out, optimize=True)
-        frames = 1
-    else:
-        _require_ffmpeg()
-        frames = 0
-        with tempfile.TemporaryDirectory(prefix="cloudscape-") as tmp:
-            seq = Path(tmp)
-            for i, frame in enumerate(iter_frames(preset, width=width, height=height, duration=duration,
-                                                  fps=fps, seed=seed, progress=progress, **overrides)):
-                Image.fromarray(frame).save(seq / f"frame_{i:05d}.png", compress_level=1)
-                frames += 1
-            if kind == "mp4":
-                _encode_mp4(seq, out, fps)
-            else:
-                _encode_gif(seq, out, fps)
+    with tempfile.TemporaryDirectory(dir=target.parent, prefix=".cloudscape-") as stage:
+        out = Path(stage) / f"sky.{kind}"
+        if kind == "png":
+            img = render_still(preset, width=width, height=height, time=time, seed=seed,
+                               loop_seconds=duration, **overrides)
+            Image.fromarray(img).save(out, format="PNG", optimize=True)
+            frames = 1
+        else:
+            _require_ffmpeg()
+            frames = 0
+            with tempfile.TemporaryDirectory(prefix="cloudscape-") as tmp:
+                seq = Path(tmp)
+                for i, frame in enumerate(iter_frames(preset, width=width, height=height, duration=duration,
+                                                      fps=fps, seed=seed, progress=progress, **overrides)):
+                    Image.fromarray(frame).save(seq / f"frame_{i:05d}.png", compress_level=1)
+                    frames += 1
+                if frames != expected:
+                    raise RuntimeError(f"Expected {expected} frames but produced {frames}")
+                if kind == "mp4":
+                    _encode_mp4(seq, out, fps)
+                else:
+                    _encode_gif(seq, out, fps)
+        if not out.is_file() or not out.stat().st_size:
+            raise RuntimeError(f"Encoder produced no data for {target}")
+        if target.is_file():
+            out.chmod(target.stat().st_mode & 0o777)
+        out.replace(target)
+    # yuv420p requires an even canvas. FFmpeg pads on the right and bottom.
+    encoded_width = width + width % 2 if kind == "mp4" else width
+    encoded_height = height + height % 2 if kind == "mp4" else height
     name = preset if isinstance(preset, str) else preset.name
     return {
         "preset": name,
-        "output": str(out),
+        "output": str(target),
         "format": kind,
         "frames": frames,
         "resolution": f"{width}x{height}",
+        "encoded_resolution": f"{encoded_width}x{encoded_height}",
         "fps": fps,
         "duration": effective_duration,
         **({"requested_duration": float(duration), "duration_basis": "nominal_frame_clock"} if kind != "png" else {}),

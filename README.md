@@ -83,6 +83,20 @@ For cloud and fog only, Python callers may opt in to `SkyScene(..., tile_drift=T
 
 Export helpers live in `cloudscape.export` (`render_to_file`, `iter_frames`, `render_still`). Time, duration and FPS accept finite real scalars, normalized to binary64 (not booleans or complex/array values). Duration/FPS must be positive. The sampling list is capped at 1,000,000 frames; this is not a full render resource limit. Animation reports distinguish requested duration from nominal `frames / fps`; actual codec/container timestamps may be quantized (especially GIF).
 
+### Output checks
+
+A forced format selects the encoder even for paths without an extension.
+For example, `cloudscape render -o sky -f png --resolution 321x181` writes a PNG.
+In JSON reports, `resolution` is the requested size. `encoded_resolution` gives
+the output raster. H.264 pads an odd dimension to the next even pixel, so the
+same 321×181 request yields a 322×182 MP4. PNG and GIF keep the requested size.
+
+Use a regular output path with space for a second copy. The renderer prepares
+the new file beside the destination. A short frame sequence, encoder error or
+empty output leaves the prior file untouched. This check cannot guarantee
+that every player will decode the result. For the FFmpeg and ffprobe checks,
+run `python -m pytest -q tests/test_delivery.py`.
+
 ## cloudscape studio
 
 ```bash
