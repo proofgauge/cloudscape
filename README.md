@@ -83,6 +83,42 @@ For cloud and fog only, Python callers may opt in to `SkyScene(..., tile_drift=T
 
 Export helpers live in `cloudscape.export` (`render_to_file`, `iter_frames`, `render_still`). Time, duration and FPS accept finite real scalars, normalized to binary64 (not booleans or complex/array values). Duration/FPS must be positive. The sampling list is capped at 1,000,000 frames; this is not a full render resource limit. Animation reports distinguish requested duration from nominal `frames / fps`; actual codec/container timestamps may be quantized (especially GIF).
 
+### Output checks
+
+A forced format selects the encoder even for paths without an extension.
+For example, `cloudscape render -o sky -f png --resolution 321x181` writes a PNG.
+In JSON reports, `resolution` is the requested size. `encoded_resolution` gives
+the output raster. H.264 pads an odd dimension to the next even pixel, so the
+same 321×181 request yields a 322×182 MP4. PNG and GIF keep the requested size.
+
+Use a regular output path with space for a second copy. The renderer prepares
+the new file beside the destination. A short frame sequence, encoder error or
+empty output leaves the prior file untouched. This check cannot guarantee
+that every player will decode the result. For the FFmpeg and ffprobe checks,
+run `python -m pytest -q tests/test_delivery.py`.
+
+### GIF playback and temporary space
+
+Animated exports write one temporary PNG per frame. GIF generation now
+builds the palette first and then streams the indexed frames in a separate
+FFmpeg pass. This avoids retaining a raw movie while waiting for palette
+generation. Reserve temporary disk space for the complete PNG sequence.
+A short red-to-blue check previously decoded as two red frames on
+FFmpeg 7. The final frame now contributes to the palette.
+
+The GIF report includes `gif_duration` for the planned centisecond playback
+time alongside the nominal `duration`. For example, three frames at 24 fps
+use 0.13 seconds of GIF delays for a 0.125-second nominal cycle. GIF delays
+must fit in 1–65535 centiseconds. Some viewers impose longer minimum delays.
+The demo streams adjacent presets and advances the incoming sky during the
+transition, so it no longer jumps back to frame zero after each fade. As with
+regular exports, unsuccessful demos and proof sheets keep the previous file.
+
+```sh
+cloudscape render -p dawn-cirrus --resolution 131x81 --duration 0.125 --fps 24 -o check.gif --json
+python -m pytest -q tests/test_gif_delivery.py
+```
+
 ## cloudscape studio
 
 ```bash
@@ -90,6 +126,13 @@ cloudscape studio --port 8765 --open
 ```
 
 A local dark-mode Web UI served by the Python standard library. Pick a preset, adjust coverage, wind, sun elevation, sun position and god rays with sliders, scrub or play the time-lapse in the live preview, and export PNG, GIF or MP4.
+
+The preview follows the selected aspect ratio. Studio caps the long edge
+of GIF downloads at 960 pixels and scales both dimensions together.
+The 1280×720 selection used to give a 960×720 GIF. It now gives 960×540,
+and a 1080×1920 selection gives 540×960. The size is shown before export.
+Use the CLI for larger GIFs. Previews are reduced-resolution samples and
+playback speed depends on the available CPU.
 
 ## Development
 
@@ -102,3 +145,16 @@ pytest
 ## License
 
 MIT
+
+### Checking Studio menus
+
+To test the native menu colors, form labels and preview at eight window widths,
+start Studio on loopback and pass its printed URL to the test. Run this from
+the repository root with Node.js, Playwright and its Chromium browser installed
+for testing.
+
+```sh
+node tests/check-studio.cjs http://127.0.0.1:8000/
+```
+
+Set `STUDIO_BROWSER` to `webkit` or `firefox` to use that Playwright browser.

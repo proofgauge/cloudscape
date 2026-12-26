@@ -2,9 +2,10 @@
 import numpy as np
 import pytest
 
+from cloudscape.export import iter_frames
 from cloudscape.presets import PRESET_NAMES
 from cloudscape.render import SkyScene
-from cloudscape.export import iter_frames
+
 
 @pytest.mark.parametrize("name",PRESET_NAMES)
 def test_opt_in_actual_render_left_limit_and_half_cycle(name):
@@ -21,7 +22,8 @@ def test_opt_in_actual_render_left_limit_and_half_cycle(name):
     assert diff.mean()<2e-5 and diff.max()<7e-4
     assert diff.mean()<np.abs(previous-origin).mean()/100
     # Signed phase must not introduce a second seam at the half-cycle.
-    a=tile.render(3-1e-5,48,32); b=tile.render(3+1e-5,48,32)
+    a=tile.render(3-1e-5,48,32)
+    b=tile.render(3+1e-5,48,32)
     assert np.abs(a-b).mean()<3e-5 and np.abs(a-b).max()<8e-4
     assert np.abs(tile.render(1.5,48,32)-origin).mean()>.005
 
@@ -45,6 +47,7 @@ def test_opt_in_wind_bounds(wind):
 
 def test_tile_custom_layer_numeric_contract():
     from dataclasses import replace
+
     from cloudscape.presets import get_preset
     source=get_preset("dawn-cirrus")
     bad=replace(source,layers=(replace(source.layers[0],stretch=10**400),))
@@ -67,5 +70,6 @@ def test_snow_layer_is_not_modified_or_claimed_continuous():
     assert np.max(np.abs(new.snowfall(xn,yn,w,h,3-1e-5)-
                          new.snowfall(xn,yn,w,h,3+1e-5))) > .1
     snowless=SkyScene(name,loop_seconds=6,tile_drift=True,snow=0)
-    a=snowless.render(3-1e-5,w,h); b=snowless.render(3+1e-5,w,h)
+    a=snowless.render(3-1e-5,w,h)
+    b=snowless.render(3+1e-5,w,h)
     assert np.abs(a-b).mean()<1e-5 and np.abs(a-b).max()<2e-4

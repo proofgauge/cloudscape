@@ -3,12 +3,19 @@
 from __future__ import annotations
 
 import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-from cloudscape.export import _encode_gif
+from cloudscape.export import (
+    MAX_FRAME_COUNT,
+    _encode_gif,
+    _frame_clock,
+    _gif_ticks,
+    _require_ffmpeg,
+)
 from cloudscape.presets import PRESET_NAMES, PRESETS
 from cloudscape.render import SkyScene, to_uint8
 
@@ -78,11 +85,14 @@ def build_proof_sheet(
     columns: int = 3,
 ) -> Path:
     """Render every preset at ``time`` and lay them out as a labelled grid."""
-    if cell_width < 160:
-        raise ValueError("cell_width must be at least 160")
+    out = _destination(output)
+    if type(cell_width) is not int or not 160 <= cell_width <= 7680:
+        raise ValueError("cell_width must be an integer between 160 and 7680")
+    if type(columns) is not int or not 1 <= columns <= len(PRESET_NAMES):
+        raise ValueError("columns must be between 1 and the number of presets")
     cw = cell_width
     ch = round(cw * 9 / 16)
-    cols = max(1, columns)
+    cols = columns
     names = list(PRESET_NAMES)
     rows = (len(names) + cols - 1) // cols
     pad = round(cw * 0.05)
@@ -124,10 +134,48 @@ def build_proof_sheet(
 
     foot = "proofgauge / cloudscape   ·   CPU-only procedural renderer   ·   MIT"
     d.text((pad, height - footer_h + 4 * s), foot, font=font(round(14 * s)), fill=MUTED)
-    out = Path(output)
     out.parent.mkdir(parents=True, exist_ok=True)
-    canvas.save(out, optimize=True)
+    with tempfile.TemporaryDirectory(dir=out.parent, prefix=".cloudscape-") as tmp:
+        staged = Path(tmp) / ("sheet" + out.suffix)
+        canvas.save(staged, optimize=True)
+        _publish(staged, out)
     return out
+
+
+def _destination(path: str | Path) -> Path:
+    out = Path(path)
+    if out.is_symlink() or (out.exists() and not out.is_file()):
+        raise ValueError("Choose a regular output file")
+    return out
+
+
+def _publish(staged: Path, out: Path) -> None:
+    if not staged.is_file() or not staged.stat().st_size:
+        raise RuntimeError("Encoder produced no data")
+    if out.is_file():
+        staged.chmod(out.stat().st_mode & 0o777)
+    staged.replace(out)
+
+
+def _montage(names: list[str], seed: int | None, width: int, height: int, count: int,
+             fade: int, fps: float) -> Iterator[np.ndarray]:
+    """Stream adjacent scene pairs. The incoming scene advances through its fade."""
+    period = (count + fade) / fps
+    current = SkyScene(names[0], seed=seed, loop_seconds=period)
+    for ci in range(len(names)):
+        for i in range(count):
+            # The previous fade already showed times 0 through fade-1.
+            frame = to_uint8(current.render((i + fade) / fps, width, height))
+            j = i - (count - fade)
+            if j == 0:
+                following = SkyScene(names[(ci + 1) % len(names)], seed=seed, loop_seconds=period)
+            if j >= 0:
+                head = to_uint8(following.render(j / fps, width, height))
+                a = (j + 1) / (fade + 1)
+                mix = frame.astype(np.float32) * (1 - a) + head.astype(np.float32) * a
+                frame = (mix + 0.5).astype(np.uint8)
+            yield frame
+        current = following
 
 
 def build_demo_gif(
@@ -140,29 +188,30 @@ def build_demo_gif(
     seed: int | None = None,
 ) -> Path:
     """Animated montage: each preset plays a short loop, cross-faded into the next."""
-    names = list(presets or PRESET_NAMES)
+    out = _destination(output)
+    if out.suffix.lower() != ".gif":
+        raise ValueError("Demo output must end in .gif")
+    if type(width) is not int or not 32 <= width <= 7680:
+        raise ValueError("Demo width must be an integer between 32 and 7680")
+    names = list(PRESET_NAMES if presets is None else presets)
+    if not names or any(name not in PRESETS for name in names):
+        raise ValueError("Provide one or more valid sky presets")
     height = round(width * 9 / 16)
-    n = max(2, int(round(seconds_per_preset * fps)))
-    fade = max(1, int(round(0.5 * fps)))
-    clips: list[list[np.ndarray]] = []
-    for name in names:
-        scene = SkyScene(name, seed=seed, loop_seconds=seconds_per_preset)
-        clips.append([to_uint8(scene.render(i / fps, width, height)).astype(np.float32) for i in range(n)])
-    frames: list[np.ndarray] = []
-    k = len(clips)
-    for ci, clip in enumerate(clips):
-        nxt = clips[(ci + 1) % k]
-        for i in range(n):
-            f = clip[i]
-            if i >= n - fade:
-                a = (i - (n - fade) + 1) / (fade + 1)
-                f = f * (1 - a) + nxt[i - (n - fade)] * a
-            frames.append(f)
-    out = Path(output)
+    n, rate, _ = _frame_clock(seconds_per_preset, fps)
+    n = max(2, n)
+    total = n * len(names)
+    if total > MAX_FRAME_COUNT:
+        raise ValueError(f"Demo may contain at most {MAX_FRAME_COUNT} frames")
+    _gif_ticks(total, rate)
+    fade = min(n - 1, max(1, round(0.5 * rate)))
+    _require_ffmpeg()
     out.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="cloudscape-demo-") as tmp:
-        seq = Path(tmp)
-        for i, f in enumerate(frames):
-            Image.fromarray(np.clip(f + 0.5, 0, 255).astype(np.uint8)).save(seq / f"frame_{i:05d}.png", compress_level=1)
-        _encode_gif(seq, out, fps)
+    with tempfile.TemporaryDirectory(dir=out.parent, prefix=".cloudscape-") as stage:
+        staged = Path(stage) / "demo.gif"
+        with tempfile.TemporaryDirectory(prefix="cloudscape-demo-") as tmp:
+            seq = Path(tmp)
+            for i, frame in enumerate(_montage(names, seed, width, height, n, fade, rate)):
+                Image.fromarray(frame).save(seq / f"frame_{i:05d}.png", compress_level=1)
+            _encode_gif(seq, staged, rate, total)
+        _publish(staged, out)
     return out
