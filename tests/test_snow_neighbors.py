@@ -1,8 +1,10 @@
 """Snow cell boundary visibility: actual fixed numerical and rendered controls."""
 import numpy as np
 import pytest
-from cloudscape.render import SkyScene, _hash2
+
 from cloudscape.presets import PRESET_NAMES
+from cloudscape.render import SkyScene
+
 
 def grid(w,h):
     return np.meshgrid((np.arange(h,dtype=np.float32)+.5)/h,
@@ -10,7 +12,8 @@ def grid(w,h):
 
 @pytest.mark.parametrize("name",PRESET_NAMES)
 def test_legacy_all_presets_exact(name):
-    a=SkyScene(name,loop_seconds=6,snow_neighbors=False); b=SkyScene(name,loop_seconds=6)
+    a=SkyScene(name,loop_seconds=6,snow_neighbors=False)
+    b=SkyScene(name,loop_seconds=6)
     assert np.array_equal(a.render(2.,64,40),b.render(2.,64,40))
 
 @pytest.mark.parametrize("w,h,t0,t1",[(39,18,3-1e-5,3+1e-5),(16,18,3-1e-5,3+1e-5),
@@ -19,8 +22,10 @@ def test_real_snow_hash_discontinuity(w,h,t0,t1):
     yn,xn=grid(w,h)
     a=SkyScene("winter-squall",loop_seconds=6,tile_drift=True)
     b=SkyScene("winter-squall",loop_seconds=6,tile_drift=True,snow_neighbors=True)
-    a0=a.snowfall(xn,yn,w,h,t0); a1=a.snowfall(xn,yn,w,h,t1)
-    b0=b.snowfall(xn,yn,w,h,t0); b1=b.snowfall(xn,yn,w,h,t1)
+    a0=a.snowfall(xn,yn,w,h,t0)
+    a1=a.snowfall(xn,yn,w,h,t1)
+    b0=b.snowfall(xn,yn,w,h,t0)
+    b1=b.snowfall(xn,yn,w,h,t1)
     assert np.abs(a0-a1).max()>.1
     assert np.abs(b0-b1).max()<.005 and np.abs(b0-b1).mean()<.00013
     # All previously evaluated center-cell contributions are retained.

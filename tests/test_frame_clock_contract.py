@@ -1,13 +1,12 @@
 """One periodic phase and an integer nominal frame clock for silent visual loops."""
-import math
-from pathlib import Path
+import json
 import shutil
 import subprocess
-import json
+
 import numpy as np
 import pytest
 
-from cloudscape.export import frame_times, iter_frames, render_to_file, _frame_clock
+from cloudscape.export import _frame_clock, frame_times, iter_frames, render_to_file
 from cloudscape.presets import PRESET_NAMES
 from cloudscape.render import SkyScene, to_uint8
 

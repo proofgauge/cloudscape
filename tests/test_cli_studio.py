@@ -185,23 +185,31 @@ def test_studio_server_endpoints():
     th.start()
     try:
         base = f"http://127.0.0.1:{port}"
-        html = urllib.request.urlopen(base + "/").read().decode()
+        def get(path):
+            with urllib.request.urlopen(base + path) as response:
+                return response.read()
+
+        html = get("/").decode()
         assert "CLOUDSCAPE" in html
-        m = json.loads(urllib.request.urlopen(base + "/api/meta").read())
+        m = json.loads(get("/api/meta"))
         assert len(m["presets"]) == 6
-        png = urllib.request.urlopen(base + "/api/frame?preset=golden-cumulus&small=1").read()
+        png = get("/api/frame?preset=golden-cumulus&small=1")
         assert png[:4] == b"\x89PNG"
         with pytest.raises(urllib.error.HTTPError) as e:
-            urllib.request.urlopen(base + "/api/frame?preset=bad")
+            get("/api/frame?preset=bad")
+        e.value.close()
         assert e.value.code == 400
         with pytest.raises(urllib.error.HTTPError) as e:
-            urllib.request.urlopen(base + "/missing")
+            get("/missing")
+        e.value.close()
         assert e.value.code == 404
         req = urllib.request.Request(base + "/api/export", data=json.dumps(
             {"preset": "winter-squall", "format": "png", "resolution": "96x54"}).encode(),
             headers={"Content-Type": "application/json"}, method="POST")
-        resp = urllib.request.urlopen(req)
-        assert resp.headers["Content-Type"] == "image/png"
+        with urllib.request.urlopen(req) as resp:
+            assert resp.headers["Content-Type"] == "image/png"
+            assert resp.read()[:4] == b"\x89PNG"
     finally:
         server.shutdown()
+        th.join()
         server.server_close()
