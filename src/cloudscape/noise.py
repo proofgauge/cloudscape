@@ -5,6 +5,16 @@ from __future__ import annotations
 import numpy as np
 
 
+def _wrap(grad: np.ndarray) -> np.ndarray:
+    """Add the periodic right and bottom edges in contiguous storage."""
+    size = grad.shape[0]
+    out = np.empty((size + 1, size + 1), dtype=grad.dtype)
+    out[:-1, :-1] = grad
+    out[:-1, -1] = grad[:, 0]
+    out[-1] = out[0]
+    return out.ravel()
+
+
 class PeriodicFBM:
     """Fractal gradient (Perlin) noise on lattices that repeat every ``period`` cells per octave.
 
@@ -41,6 +51,7 @@ class PeriodicFBM:
         for gi, grid in enumerate(grids):
             p = grid.shape[0]
             gx, gy = self.grads[gi]
+            gx, gy = _wrap(gx), _wrap(gy)
             x = u * p / stretch_u
             y = v * p / stretch_v
             x0 = np.floor(x)
@@ -49,15 +60,16 @@ class PeriodicFBM:
             fy = (y - y0).astype(np.float32)
             sx = fx * fx * fx * (fx * (fx * 6.0 - 15.0) + 10.0)
             sy = fy * fy * fy * (fy * (fy * 6.0 - 15.0) + 10.0)
-            ix0 = x0.astype(np.int64) % p
-            iy0 = y0.astype(np.int64) % p
-            ix1 = (ix0 + 1) % p
-            iy1 = (iy0 + 1) % p
-
-            n00 = gx[iy0, ix0] * fx + gy[iy0, ix0] * fy
-            n10 = gx[iy0, ix1] * (fx - 1.0) + gy[iy0, ix1] * fy
-            n01 = gx[iy1, ix0] * fx + gy[iy1, ix0] * (fy - 1.0)
-            n11 = gx[iy1, ix1] * (fx - 1.0) + gy[iy1, ix1] * (fy - 1.0)
+            # A wrapped border places all four corners at constant offsets.
+            row = p + 1
+            index = (y0.astype(np.int64) % p) * row + (x0.astype(np.int64) % p)
+            n00 = gx[index] * fx + gy[index] * fy
+            index += 1
+            n10 = gx[index] * (fx - 1.0) + gy[index] * fy
+            index += p
+            n01 = gx[index] * fx + gy[index] * (fy - 1.0)
+            index += 1
+            n11 = gx[index] * (fx - 1.0) + gy[index] * (fy - 1.0)
             top = n00 + (n10 - n00) * sx
             bot = n01 + (n11 - n01) * sx
             val = top + (bot - top) * sy  # roughly within [-0.7, 0.7]

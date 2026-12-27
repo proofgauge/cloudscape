@@ -28,16 +28,18 @@ def build_parser() -> argparse.ArgumentParser:
 
     r = sub.add_parser("render", help="render a still (PNG) or looping animation (GIF/MP4)")
     r.add_argument("-p", "--preset", default="golden-cumulus", choices=PRESET_NAMES)
-    r.add_argument("-o", "--output", default="sky.png", help="output path (.png, .gif or .mp4)")
-    r.add_argument("-f", "--format", choices=("png", "gif", "mp4"), help="override format from extension")
+    r.add_argument("-o", "--output", help="output path (default sky.png or sky.<format>)")
+    r.add_argument("-f", "--format", choices=("png", "gif", "mp4"), help="select an encoder for a custom path or the default output")
     r.add_argument("--seed", type=int, default=None)
     r.add_argument("--coverage", type=float, default=None, help="cloud coverage, 0..1")
     r.add_argument("--wind", type=float, default=None,
-                   help="wind drift multiplier, 0..4 (snapped to whole tile periods so loops stay seamless)")
+                   help="wind drift multiplier, 0..4 (rounded to whole drift steps)")
     r.add_argument("--sun-elevation", type=float, default=None, help="sun elevation in degrees")
     r.add_argument("--sun-x", type=float, default=None, help="horizontal sun position, 0..1")
     r.add_argument("--rays", type=float, default=None, help="crepuscular ray strength")
-    r.add_argument("--time", type=float, default=0.0, help="still-frame time in seconds (PNG)")
+    sample = r.add_mutually_exclusive_group()
+    sample.add_argument("--time", type=float, default=0.0, help="still-frame time in seconds (PNG)")
+    sample.add_argument("--frame", type=int, help="save this zero-based animation frame as a PNG")
     r.add_argument("--duration", type=float, default=6.0, help="loop length in seconds")
     r.add_argument("--fps", type=float, default=24.0)
     r.add_argument("--resolution", type=parse_resolution, default=(1280, 720), help="WxH, e.g. 1920x1080")
@@ -71,12 +73,14 @@ def render_overrides(args: argparse.Namespace) -> dict:
             raise ValueError("--coverage must be between 0 and 1")
         ov["coverage"] = args.coverage
     if args.wind is not None:
-        if args.wind < 0:
-            raise ValueError("--wind must be >= 0")
+        if not 0 <= args.wind <= 4:
+            raise ValueError("--wind must be between 0 and 4")
         ov["wind"] = args.wind
     if args.sun_elevation is not None:
         ov["sun_elevation_deg"] = args.sun_elevation
     if args.sun_x is not None:
+        if not 0 <= args.sun_x <= 1:
+            raise ValueError("--sun-x must be between 0 and 1")
         ov["sun_x"] = args.sun_x
     if args.rays is not None:
         ov["rays"] = args.rays
@@ -97,7 +101,7 @@ def main(argv: list[str] | None = None) -> int:
                     print(file=sys.stderr)
 
             report = render_to_file(
-                args.output,
+                args.output if args.output is not None else f"sky.{args.format or 'png'}",
                 args.preset,
                 fmt=args.format,
                 width=w,
@@ -105,6 +109,7 @@ def main(argv: list[str] | None = None) -> int:
                 duration=args.duration,
                 fps=args.fps,
                 time=args.time,
+                frame_index=args.frame,
                 seed=args.seed,
                 progress=progress if args.progress else None,
                 **render_overrides(args),
@@ -140,7 +145,7 @@ def main(argv: list[str] | None = None) -> int:
                 p = PRESETS[name]
                 print(f"  {name:<17} {p.description}")
             return 0
-    except (ValueError, FileNotFoundError, RuntimeError) as exc:
+    except (ValueError, OSError, RuntimeError, OverflowError) as exc:
         print(f"cloudscape: error: {exc}", file=sys.stderr)
         return 2
     return 1

@@ -54,14 +54,15 @@ cloudscape list     list presets
 | --- | --- |
 | `-p, --preset` | one of the six presets (default `golden-cumulus`) |
 | `-o, --output` | output path; format from extension (`.png`, `.gif`, `.mp4`) |
-| `-f, --format` | force `png`, `gif` or `mp4` |
-| `--seed` | random seed (default: preset seed) |
+| `-f, --format` | choose `png`, `gif` or `mp4` for a custom name or the default output |
+| `--seed` | non-negative integer (defaults to the preset seed) |
 | `--coverage` | cloud coverage, 0..1 |
-| `--wind` | wind drift multiplier (snapped to whole drift steps; stretched noise is not necessarily seamless) |
+| `--wind` | wind drift multiplier from 0 to 4, snapped to whole drift steps |
 | `--sun-elevation` | sun elevation in degrees |
 | `--sun-x` | horizontal sun position, 0..1 |
 | `--rays` | crepuscular ray strength |
 | `--time` | still-frame time in seconds (PNG) |
+| `--frame` | zero-based animation frame to save as a PNG, mutually exclusive with `--time` |
 | `--duration`, `--fps` | requested duration and frame rate; nominal cycle is `round(duration × fps)` frames (at least one) divided by fps |
 | `--resolution` | `WxH`, e.g. `1920x1080` (portrait works too) |
 | `--progress`, `--json` | progress on stderr, JSON report on stdout |
@@ -83,10 +84,39 @@ For cloud and fog only, Python callers may opt in to `SkyScene(..., tile_drift=T
 
 Export helpers live in `cloudscape.export` (`render_to_file`, `iter_frames`, `render_still`). Time, duration and FPS accept finite real scalars, normalized to binary64 (not booleans or complex/array values). Duration/FPS must be positive. The sampling list is capped at 1,000,000 frames; this is not a full render resource limit. Animation reports distinguish requested duration from nominal `frames / fps`; actual codec/container timestamps may be quantized (especially GIF).
 
+### Matching a still to an animation
+
+Use `--frame` to save the RGB pixels that enter the encoder. Use the same
+preset, seed, settings, resolution, duration and FPS for both commands.
+
+```sh
+cloudscape render -p dawn-cirrus --seed 11 --resolution 160x90 --duration 0.5 --fps 5 -o sky.mp4 --json
+cloudscape render -p dawn-cirrus --seed 11 --resolution 160x90 --duration 0.5 --fps 5 --frame 1 -o second.png --json
+```
+
+The requested duration gives 2.5 frames. Half-frame ties round to the even
+integer, so this example encodes two frames over 0.4 seconds. Frame 1 starts
+at 0.2 seconds. The PNG report includes `frame_index`, `frame_time` and
+`loop_seconds`. The Python equivalent is
+`render_to_file("second.png", "dawn-cirrus", seed=11, width=160, height=90, duration=0.5, fps=5, frame_index=1)`.
+An index outside the clip is rejected. A decoded MP4 or GIF can differ
+because of compression, padding or palette conversion.
+
+For an independent PNG, `--time 0.2` keeps the requested 0.5-second
+period. The sky is then at 40% of the cycle. The animation sample above
+is at 50%.
+
 ### Output checks
 
 A forced format selects the encoder even for paths without an extension.
 For example, `cloudscape render -o sky -f png --resolution 321x181` writes a PNG.
+If you omit `-o`, `-f gif` selects `sky.gif`. Recognised movie and image
+extensions must agree with the chosen encoder. For extensionless or custom
+names, an existing file must have the matching PNG, GIF or MP4 header.
+This is a basic file type check. A successful render still replaces a
+matching destination, so choose a new path to keep earlier work.
+Use finite cloud, lighting and time settings.
+
 In JSON reports, `resolution` is the requested size. `encoded_resolution` gives
 the output raster. H.264 pads an odd dimension to the next even pixel, so the
 same 321×181 request yields a 322×182 MP4. PNG and GIF keep the requested size.
@@ -131,8 +161,32 @@ The preview follows the selected aspect ratio. Studio caps the long edge
 of GIF downloads at 960 pixels and scales both dimensions together.
 The 1280×720 selection used to give a 960×720 GIF. It now gives 960×540,
 and a 1080×1920 selection gives 540×960. The size is shown before export.
-Use the CLI for larger GIFs. Previews are reduced-resolution samples and
-playback speed depends on the available CPU.
+Use the CLI for larger GIFs. Select MP4 or GIF to preview the nominal
+animation clock. Studio shows the frame count and nominal period, and
+the time on the image belongs to the displayed sample. The scrubber follows
+elapsed time even on short loops. Slow CPUs can skip preview frames.
+PNG mode uses the independent still clock. Both modes use reduced resolution
+for large previews.
+
+Run `python -m pytest -W error tests/test_preview_clock.py` to compare frame
+pixels, test boundary times and check file preservation. Node.js enables
+the optional in-memory Studio playback check.
+
+### Shadows near the top of the frame
+
+A shadow ray can reach beyond the top of the picture when the sun is
+almost overhead. The sampler now uses the distance from the zenith for
+perspective while preserving the signed coordinate of the texture.
+This keeps the sky finite even in the clear and overcast edge cases.
+
+For regular views, only visible cloud material needs self-shadowing.
+The renderer still takes every sample along those rays, including the
+ones just outside the visible cloud. The tests compare the result with
+the complete grid and check the wrapped edges of the noise field.
+
+```sh
+python -m pytest -q tests/test_high_sun.py tests/test_cloud_sampling.py
+```
 
 ## Development
 

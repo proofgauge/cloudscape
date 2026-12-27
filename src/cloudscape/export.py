@@ -14,9 +14,10 @@ import numpy as np
 from PIL import Image
 
 from cloudscape.presets import SkyPreset
-from cloudscape.render import SkyScene, to_uint8
+from cloudscape.render import SkyScene, _finite_real, to_uint8
 
 FORMATS = ("png", "gif", "mp4")
+_EXTENSIONS = {".png": "png", ".gif": "gif", ".mp4": "mp4", ".m4v": "mp4", ".mov": "mp4"}
 
 
 def ffmpeg_available() -> bool:
@@ -29,18 +30,33 @@ def _require_ffmpeg() -> None:
 
 
 def infer_format(output: str | Path, fmt: str | None = None) -> str:
+    inferred = _EXTENSIONS.get(Path(output).suffix.lower())
     if fmt:
         if fmt not in FORMATS:
             raise ValueError(f"unknown format {fmt!r}; choose from {', '.join(FORMATS)}")
+        if inferred and inferred != fmt:
+            raise ValueError(f"output extension selects {inferred}, conflicting with format {fmt}")
         return fmt
-    ext = Path(output).suffix.lower()
-    if ext == ".png":
-        return "png"
-    if ext == ".gif":
-        return "gif"
-    if ext in (".mp4", ".m4v", ".mov"):
-        return "mp4"
+    if inferred:
+        return inferred
     raise ValueError(f"cannot infer format from {output!r}; pass --format png|gif|mp4")
+
+
+def _check_destination(target: Path, kind: str) -> None:
+    if target.is_symlink() or (target.exists() and not target.is_file()):
+        raise ValueError(f"Choose a regular output file: {target}")
+    if target.exists() and target.suffix.lower() not in _EXTENSIONS:
+        # Keep explicit formats for extensionless output and custom names.
+        # Reusing such a path requires evidence of a prior matching render.
+        with target.open("rb") as source:
+            header = source.read(12)
+        matches = {
+            "png": header.startswith(b"\x89PNG\r\n\x1a\n"),
+            "gif": header.startswith((b"GIF87a", b"GIF89a")),
+            "mp4": header[4:8] == b"ftyp",
+        }
+        if not matches[kind]:
+            raise ValueError(f"refusing to replace an unrelated file: {target}")
 
 
 def _check_size(width: int, height: int) -> None:
@@ -168,29 +184,43 @@ def render_to_file(
     duration: float = 6.0,
     fps: float = 24.0,
     time: float = 0.0,
+    frame_index: int | None = None,
     seed: int | None = None,
     progress: Callable[[int, int], None] | None = None,
     **overrides,
 ) -> dict:
-    """Render a still or animation to ``output`` and return a small report dict."""
+    """Export a still or animation. A PNG frame_index uses the animation's nominal clock."""
     target = Path(output)
     kind = infer_format(target, fmt)
     _check_size(width, height)
-    if target.is_symlink() or (target.exists() and not target.is_file()):
-        raise ValueError(f"Choose a regular output file: {target}")
+    _check_destination(target, kind)
+    still_time = _finite_real(time, "time")
+    still_loop = duration
+    if frame_index is not None:
+        if kind != "png" or time != 0:
+            raise ValueError("frame_index selects a PNG frame and cannot be combined with time")
+        expected, fps, still_loop = _frame_clock(duration, fps)
+        if (not isinstance(frame_index, (int, np.integer)) or isinstance(frame_index, (bool, np.bool_))
+                or not 0 <= frame_index < expected):
+            raise ValueError(f"frame_index must be an integer between 0 and {expected - 1}")
+        frame_index = int(frame_index)
+        still_time = frame_index / fps
     if kind != "png":
         expected, fps, effective_duration = _frame_clock(duration, fps)
         if kind == "gif":
             _gif_ticks(expected, fps)
     else:
+        fps = _finite_real(fps, "fps")
+        if fps <= 0:
+            raise ValueError("fps must be finite and positive")
         effective_duration = 0.0
     target.parent.mkdir(parents=True, exist_ok=True)
     started = __import__('time').perf_counter()
     with tempfile.TemporaryDirectory(dir=target.parent, prefix=".cloudscape-") as stage:
         out = Path(stage) / f"sky.{kind}"
         if kind == "png":
-            img = render_still(preset, width=width, height=height, time=time, seed=seed,
-                               loop_seconds=duration, **overrides)
+            img = render_still(preset, width=width, height=height, time=still_time, seed=seed,
+                               loop_seconds=still_loop, **overrides)
             Image.fromarray(img).save(out, format="PNG", optimize=True)
             frames = 1
         else:
@@ -213,6 +243,7 @@ def render_to_file(
                     _encode_gif(seq, out, fps, frames)
         if not out.is_file() or not out.stat().st_size:
             raise RuntimeError(f"Encoder produced no data for {target}")
+        _check_destination(target, kind)
         if target.is_file():
             out.chmod(target.stat().st_mode & 0o777)
         out.replace(target)
@@ -229,6 +260,8 @@ def render_to_file(
         "encoded_resolution": f"{encoded_width}x{encoded_height}",
         "fps": fps,
         "duration": effective_duration,
+        **({"frame_index": frame_index, "frame_time": still_time, "loop_seconds": still_loop}
+           if frame_index is not None else {}),
         **({"gif_duration": _gif_ticks(frames, fps) / 100} if kind == "gif" else {}),
         **({"requested_duration": float(duration), "duration_basis": "nominal_frame_clock"} if kind != "png" else {}),
         "seconds": round(__import__('time').perf_counter() - started, 3),

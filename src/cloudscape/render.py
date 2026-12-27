@@ -11,6 +11,19 @@ from cloudscape.noise import PeriodicFBM, smoothstep
 from cloudscape.presets import CloudLayer, SkyPreset, get_preset, with_overrides
 
 
+def _finite_real(value: Real, name: str) -> float:
+    message = f"{name} must be a finite real number"
+    if not isinstance(value, Real) or isinstance(value, (bool, np.bool_)):
+        raise ValueError(message)
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(message) from exc
+    if not math.isfinite(number):
+        raise ValueError(message)
+    return number
+
+
 def to_uint8(img: np.ndarray) -> np.ndarray:
     return np.clip(img * 255.0 + 0.5, 0, 255).astype(np.uint8)
 
@@ -58,6 +71,10 @@ def bilinear(img: np.ndarray, x: np.ndarray, y: np.ndarray) -> np.ndarray:
     return top + (bot - top) * fy
 
 
+def _shadow_reach(layer: CloudLayer, height: int) -> float:
+    return (0.035 + layer.thickness * 0.22) * height
+
+
 def _cycles(x: float) -> int:
     """Whole drift steps per nominal cycle; stretched noise has distinct periods."""
     return int(math.floor(x + 0.5))
@@ -77,14 +94,15 @@ class SkyScene:
                  loop_seconds: float = 8.0, tile_drift: bool = False, snow_neighbors: bool = False, **overrides):
         self.base_coverage = float(get_preset(preset).coverage)
         self.p = with_overrides(preset, **overrides)
-        self.seed = int(self.p.seed if seed is None else seed)
-        if not isinstance(loop_seconds, Real) or isinstance(loop_seconds, (bool, np.bool_)):
-            raise ValueError("loop_seconds must be a positive finite number")
-        try:
-            self.loop_seconds = float(loop_seconds)
-        except (TypeError, ValueError, OverflowError) as exc:
-            raise ValueError("loop_seconds must be a positive finite number") from exc
-        if not math.isfinite(self.loop_seconds) or self.loop_seconds <= 0:
+        selected_seed = self.p.seed if seed is None else seed
+        if (not isinstance(selected_seed, (int, np.integer)) or isinstance(selected_seed, (bool, np.bool_))
+                or selected_seed < 0):
+            raise ValueError("seed must be a non-negative integer")
+        self.seed = int(selected_seed)
+        for name in ("coverage", "wind", "sun_elevation_deg", "sun_x", "rays"):
+            _finite_real(getattr(self.p, name), name)
+        self.loop_seconds = _finite_real(loop_seconds, "loop_seconds")
+        if self.loop_seconds <= 0:
             raise ValueError("loop_seconds must be a positive finite number")
         if not isinstance(tile_drift, bool):
             raise ValueError("tile_drift must be a boolean")
@@ -129,14 +147,7 @@ class SkyScene:
 
     def phase(self, t: float) -> float:
         """One binary64 periodic clock for clouds, lightning, rain and snow."""
-        if not isinstance(t, Real) or isinstance(t, (bool, np.bool_)):
-            raise ValueError("time must be finite")
-        try:
-            seconds = float(t)
-        except (TypeError, ValueError, OverflowError) as exc:
-            raise ValueError("time must be finite") from exc
-        if not math.isfinite(seconds):
-            raise ValueError("time must be finite")
+        seconds = _finite_real(t, "time")
         # Keep the ordinary in-cycle division exactly as before. Remainder
         # first outside the cycle avoids overflow and drifting weather hashes.
         reduced = seconds if 0 <= seconds < self.loop_seconds else seconds % self.loop_seconds
@@ -192,7 +203,10 @@ class SkyScene:
         s = (hy - yn) / max(hy, 1e-3)
         s_c = np.clip(s, 0.0, 1.3)
         # mild perspective: features shrink toward the horizon without exploding
-        persp = 1.0 + 0.45 * layer.perspective * (1.0 - s_c) ** 2.2
+        # A shadow ray can pass the zenith and sample above the frame.
+        # Perspective depends on distance from the zenith. Keep the signed
+        # texture coordinate below so the deck continues through that point.
+        persp = 1.0 + 0.45 * layer.perspective * np.abs(1.0 - s_c) ** 2.2
         # cap foreshortening so horizon clouds never degenerate into streaks
         persp = np.minimum(persp, 1.0 + 0.9 * layer.perspective * 0.6)
         drift = 0.0 if self.tile_drift else phase * _cycles(layer.speed * p.wind)
@@ -258,7 +272,7 @@ class SkyScene:
         return mask.astype(np.float32), thick.astype(np.float32)
 
     def shade_layer(self, layer: CloudLayer, mask, thick, xn, yn, width, height, phase, coverage,
-                    flash: float, sky):
+                    flash: float, sky, *, _visible_only: bool = False):
         p = self.p
         sx, sy = self.sun_position(width, height)
         px = xn * width
@@ -286,17 +300,27 @@ class SkyScene:
 
         # --- directional self-shadowing: march toward the sun through the deck
         steps = max(2, int(p.light_steps))
-        reach = (0.035 + layer.thickness * 0.22) * height
-        acc = np.zeros_like(thick)
+        reach = _shadow_reach(layer, height)
+        # A zero thickness gives exactly zero output alpha for both cloud
+        # types. Skip only the corresponding ray origins, keeping every sample
+        # along the remaining rays and full-field normals at cloud edges.
+        visible = thick != 0 if _visible_only else slice(None)
+        ray_x, ray_y = px[visible], py[visible]
+        ray_dx, ray_dy = dirx[visible], diry[visible]
+        acc = np.zeros(ray_x.shape, dtype=thick.dtype)
         wsum = 0.0
         for k in range(1, steps + 1):
             f = k / steps
             w = 1.0 - 0.6 * f
-            qx = (px + dirx * reach * f) / width
-            qy = (py + diry * reach * f) / height
+            qx = (ray_x + ray_dx * reach * f) / width
+            qy = (ray_y + ray_dy * reach * f) / height
             _, tk = self.layer_fields(layer, qx, qy, width, height, phase, coverage, detail=False)
             acc += tk * w
             wsum += w
+        if _visible_only:
+            dense = np.zeros_like(thick)
+            dense[visible] = acc
+            acc = dense
         tau = acc / wsum * layer.density * 1.1
         trans = np.exp(-tau * p.extinction / 2.6)
 
@@ -619,8 +643,12 @@ class SkyScene:
 
         for layer in p.layers:
             dens, rel = self.layer_fields(layer, xn, yn, width, height, phase, coverage)
+            # Keep the full-grid path for rays that can cross the top edge.
+            visible_only = sy >= _shadow_reach(layer, height)
+            if visible_only and not np.any(rel):
+                continue
             col, alpha = self.shade_layer(layer, dens, rel, xn, yn, width, height, phase, coverage,
-                                          flash, img)
+                                          flash, img, _visible_only=visible_only)
             img = img * (1 - alpha[..., None]) + col * alpha[..., None]
             transmittance *= 1 - alpha
         occl = gap * transmittance + 0.10 * transmittance * np.exp(-r / 0.6)

@@ -16,7 +16,7 @@ from urllib.parse import parse_qs, urlparse
 
 from PIL import Image
 
-from cloudscape.export import _check_size, render_still, render_to_file
+from cloudscape.export import _check_size, _frame_clock, render_still, render_to_file
 from cloudscape.presets import PRESET_NAMES, PRESETS
 
 PREVIEW_W, PREVIEW_H = 960, 540
@@ -115,7 +115,7 @@ _STUDIO_HTML = r"""<!doctype html>
     </div>
     <div class="panel transport">
       <button class="btn" id="play">▶ Play</button>
-      <input type="range" id="time" aria-label="Preview time" min="0" max="6" step="0.05" value="0">
+      <input type="range" id="time" aria-label="Preview time" min="0" max="6" step="0.001" value="0">
       <span class="time" id="tlabel">0.00 / 6.00 s</span>
     </div>
     <div class="panel export">
@@ -134,23 +134,44 @@ _STUDIO_HTML = r"""<!doctype html>
 let meta = null, preset = "golden-cumulus", playing = false, timer = null, pending = false, dirty = false;
 const $ = (id) => document.getElementById(id);
 
-function params() {
-  const q = new URLSearchParams({ preset, resolution: $("res").value, seed: $("seed").value || "7", duration: $("dur").value || "6",
-    time: $("time").value, coverage: $("cov").value, wind: $("wind").value,
-    elev: $("elev").value, sunx: $("sunx").value, rays: $("rays").value });
-  return q;
+let playStart = 0;
+
+function clock() {
+  const duration = Number($("dur").value), fps = Number($("fps").value);
+  const t = Number($("time").value);
+  if ($("fmt").value === "png") return {period: duration, time: t};
+  // Python rounds exact half-frame counts to even.
+  const raw = duration * fps, lower = Math.floor(raw);
+  const count = Math.max(1, raw - lower === 0.5 && lower % 2 === 0 ? lower : Math.round(raw));
+  const period = count / fps;
+  const index = Math.min(count - 1, Math.floor((t % period) * fps + 1e-10));
+  return {count, period, time: index / fps};
 }
 
-function dimensions() {
-  const [w, h] = $("res").value.split("x").map(Number);
-  const gif = $("fmt").value === "gif";
-  const scale = gif ? Math.min(1, 960 / Math.max(w, h)) : 1;
-  $("dimensions").textContent = "Export size " + Math.round(w * scale) + " × " + Math.round(h * scale) +
-    (scale < 1 ? " px · GIF long edge limited to 960 px" : " px");
+function params() {
+  return new URLSearchParams({ preset, resolution: $("res").value, seed: $("seed").value,
+    duration: $("dur").value, format: $("fmt").value, fps: $("fps").value, time: clock().time,
+    coverage: $("cov").value, wind: $("wind").value, elev: $("elev").value,
+    sunx: $("sunx").value, rays: $("rays").value });
 }
+
+function dimensions(sample) {
+  const [w, h] = $("res").value.split("x").map(Number);
+  const scale = $("fmt").value === "gif" ? Math.min(1, 960 / Math.max(w, h)) : 1;
+  $("dimensions").textContent = "Export size " + Math.round(w * scale) + " × " + Math.round(h * scale) +
+    (scale < 1 ? " px · GIF long edge limited to 960 px" : " px") +
+    (sample.count ? " · " + sample.count + " frames · " + sample.period.toFixed(3) + " s nominal" : "");
+}
+
+function validControls() {
+  return ["seed", "dur", "fps"].every(id => $(id).validity.valid);
+}
+
 function refresh() {
-  dimensions();
-  if (!$("seed").validity.valid || !$("dur").validity.valid) return;
+  if (!validControls()) return;
+  const sample = clock();
+  dimensions(sample);
+  $("tlabel").textContent = sample.time.toFixed(2) + " / " + sample.period.toFixed(2) + " s";
   if (pending) { dirty = true; return; }
   pending = true;
   $("busy").classList.add("on");
@@ -167,6 +188,7 @@ function refresh() {
       img.id = "view"; img.alt = "sky preview";
       img.style.aspectRatio = img.naturalWidth + " / " + img.naturalHeight;
       $("view").replaceWith(img);
+      $("chip_preset").textContent = q.get("preset");
       $("chip_time").textContent = "t = " + Number(q.get("time")).toFixed(2) + " s";
     } else if (current && !img.naturalWidth) {
       $("status").textContent = "Preview failed. Check the selected settings.";
@@ -176,8 +198,6 @@ function refresh() {
     if (dirty) { dirty = false; refresh(); }
   };
   img.src = "/api/frame?" + q.toString();
-  const t = parseFloat($("time").value), d = parseFloat($("dur").value) || 6;
-  $("tlabel").textContent = t.toFixed(2) + " / " + d.toFixed(2) + " s";
 }
 
 function labels() {
@@ -195,7 +215,6 @@ function selectPreset(name) {
   $("elev").value = p.sun_elevation_deg; $("sunx").value = p.sun_x; $("rays").value = p.rays;
   $("seed").value = p.seed;
   document.querySelectorAll(".pbtn").forEach((b) => b.classList.toggle("active", b.dataset.name === name));
-  $("chip_preset").textContent = name;
   $("desc").textContent = p.title + " — " + p.description;
   labels(); refresh();
 }
@@ -215,21 +234,29 @@ async function boot() {
 
 ["cov", "wind", "elev", "sunx", "rays"].forEach((id) => $(id).addEventListener("input", () => { labels(); refresh(); }));
 $("seed").addEventListener("change", refresh);
-$("fmt").addEventListener("change", dimensions);
 $("res").addEventListener("change", refresh);
-$("time").addEventListener("input", refresh);
-$("dur").addEventListener("change", () => { $("time").max = $("dur").value; refresh(); });
+
+function seek() {
+  if (!validControls()) return;
+  $("time").max = String(clock().period);
+  playStart = performance.now() - Number($("time").value) * 1000;
+  refresh();
+}
+
+$("time").addEventListener("input", seek);
+["fmt", "dur", "fps"].forEach(id => $(id).addEventListener("change", seek));
 $("reset").onclick = () => selectPreset(preset);
 $("play").onclick = () => {
+  if (!playing && !validControls()) return;
   playing = !playing;
   $("play").textContent = playing ? "❚❚ Pause" : "▶ Play";
   if (timer) clearInterval(timer);
-  if (!playing) refresh();
-  if (playing) timer = setInterval(() => {
-    const d = parseFloat($("dur").value) || 6;
-    let t = parseFloat($("time").value) + d / 48;
-    if (t >= d) t -= d;
-    $("time").value = t.toFixed(2);
+  if (!playing) { refresh(); return; }
+  playStart = performance.now() - Number($("time").value) * 1000;
+  timer = setInterval(() => {
+    if (!validControls()) return;
+    const elapsed = (performance.now() - playStart) / 1000;
+    $("time").value = String(elapsed % clock().period);
     refresh();
   }, 120);
 };
@@ -239,7 +266,6 @@ $("export").onclick = async () => {
   const btn = $("export"); btn.disabled = true;
   $("status").textContent = "rendering export… (CPU render, this can take a while)";
   const body = Object.fromEntries(params().entries());
-  body.format = $("fmt").value; body.resolution = $("res").value; body.fps = $("fps").value;
   try {
     const res = await fetch("/api/export", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     if (!res.ok) throw new Error(await res.text());
@@ -354,8 +380,23 @@ def render_preview_png(q: dict) -> bytes:
     preset, ov, s = parse_request(q)
     size = _one(q, "resolution", f"{PREVIEW_W}x{PREVIEW_H}")
     w, h = _resolution(size, 480 if s["small"] else PREVIEW_W)
-    img = render_still(preset, width=w, height=h, time=s["time"], seed=s["seed"],
-                       loop_seconds=s["duration"], **ov)
+    time, loop = s["time"], s["duration"]
+    kind = _one(q, "format", "png")
+    if kind in ("gif", "mp4"):
+        count, rate, loop = _frame_clock(loop, s["fps"])
+        # A preview samples the frame active at this time. Compare timestamps
+        # after multiplication to handle e.g. (29 / 50) * 50 < 29.
+        instant = time % loop
+        index = min(count - 1, math.floor(instant * rate))
+        if index + 1 < count and (index + 1) / rate <= instant:
+            index += 1
+        elif index / rate > instant:
+            index -= 1
+        time = index / rate
+    elif kind != "png":
+        raise ValueError(f"unknown preview format {kind!r}")
+    img = render_still(preset, width=w, height=h, time=time, seed=s["seed"],
+                       loop_seconds=loop, **ov)
     buf = io.BytesIO()
     Image.fromarray(img).save(buf, "PNG")
     return buf.getvalue()
